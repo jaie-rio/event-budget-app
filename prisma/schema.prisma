@@ -1,0 +1,476 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// AGENCY & TENANCY
+// ============================================
+
+model Agency {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+
+  // White-label settings
+  logoUrl     String?
+  primaryColor String?  @default("#3B82F6")
+  secondaryColor String? @default("#10B981")
+  customFont  String?  @default("Inter")
+  footerText  String?
+
+  users       User[]
+  projects    Project[]
+  aiLearningData AILearningData[]
+  validationRules ValidationRule[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+// ============================================
+// USERS & AUTHENTICATION
+// ============================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String
+  passwordHash  String
+
+  agencyId      String
+  agency        Agency    @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+
+  role          UserRole  @default(PROJECT_TEAM)
+
+  // Associations
+  projectAccess ProjectUser[]
+  changes       ChangeLog[]
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([agencyId])
+  @@index([email])
+}
+
+enum UserRole {
+  AGENCY_ADMIN
+  FINANCE_ADMIN
+  PROJECT_ADMIN
+  PROJECT_TEAM
+  CLIENT
+}
+
+// ============================================
+// PROJECTS
+// ============================================
+
+model Project {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String
+
+  agencyId    String
+  agency      Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+
+  // Project metadata
+  clientName  String
+  startDate   DateTime
+  endDate     DateTime?
+  status      ProjectStatus @default(ACTIVE)
+  currency    String   @default("USD")
+
+  // Financial summary (denormalized for quick access)
+  totalIncome     Decimal  @default(0) @db.Decimal(15, 2)
+  totalAgencyFees Decimal  @default(0) @db.Decimal(15, 2)
+  total3rdParty   Decimal  @default(0) @db.Decimal(15, 2)
+  totalStaffing   Decimal  @default(0) @db.Decimal(15, 2)
+  totalSpend      Decimal  @default(0) @db.Decimal(15, 2)
+
+  // Calculated fields
+  grossProfit     Decimal  @default(0) @db.Decimal(15, 2)
+  netProfit       Decimal  @default(0) @db.Decimal(15, 2)
+  profitMargin    Decimal  @default(0) @db.Decimal(5, 4)
+
+  // Associations
+  users           ProjectUser[]
+  budgetSections  BudgetSection[]
+  portalLinks     PortalLink[]
+  changes         ChangeLog[]
+  aiAnalyses      AIBudgetAnalysis[]
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([agencyId, slug])
+  @@index([agencyId])
+  @@index([status])
+}
+
+enum ProjectStatus {
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  CANCELLED
+}
+
+// ============================================
+// PROJECT ACCESS CONTROL
+// ============================================
+
+model ProjectUser {
+  id          String   @id @default(cuid())
+
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  role        ProjectRole @default(VIEWER)
+
+  // Permissions
+  canEditIncome    Boolean @default(false)
+  canEditFees      Boolean @default(false)
+  canEditCosts     Boolean @default(false)
+  canEditStaffing  Boolean @default(false)
+  canEditSpend     Boolean @default(true)
+  canViewProfit    Boolean @default(false)
+  canShare         Boolean @default(false)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([userId, projectId])
+  @@index([projectId])
+  @@index([userId])
+}
+
+enum ProjectRole {
+  ADMIN
+  MEMBER
+  VIEWER
+  CLIENT
+}
+
+// ============================================
+// BUDGET STRUCTURE
+// ============================================
+
+model BudgetSection {
+  id          String   @id @default(cuid())
+
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  // Hierarchy
+  name        String
+  type        BudgetSectionType
+  parentId    String?
+  parent      BudgetSection?  @relation("SectionHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children    BudgetSection[] @relation("SectionHierarchy")
+
+  // Display
+  sortOrder   Int      @default(0)
+  isCollapsed Boolean  @default(false)
+
+  // Permissions
+  editableBy  ProjectRole[] @default([ADMIN])
+
+  // Line items
+  lineItems   BudgetLineItem[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([projectId])
+  @@index([parentId])
+  @@index([type])
+}
+
+enum BudgetSectionType {
+  INCOME
+  AGENCY_FEES
+  THIRD_PARTY
+  STAFFING
+  PROJECT_SPEND
+}
+
+// ============================================
+// BUDGET LINE ITEMS
+// ============================================
+
+model BudgetLineItem {
+  id          String   @id @default(cuid())
+
+  sectionId   String
+  section     BudgetSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+
+  // Item details
+  name        String
+  description String?
+  category    String?
+
+  // Calculation
+  unitOfMeasure String?
+  quantity      Decimal?  @db.Decimal(10, 2)
+  rate          Decimal?  @db.Decimal(15, 2)
+
+  // Result
+  total         Decimal  @default(0) @db.Decimal(15, 2)
+  formula       String?
+
+  // Dependencies
+  dependencies  String[]
+
+  // Status
+  isLocked      Boolean  @default(false)
+  notes         String?
+
+  // Metadata
+  sortOrder     Int      @default(0)
+
+  // Validation results
+  hasError      Boolean  @default(false)
+  errorMessage  String?
+  errorType     String?
+
+  // Associations
+  changes       ChangeLog[]
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([sectionId])
+  @@index([hasError])
+}
+
+// ============================================
+// STAFFING
+// ============================================
+
+model StaffingItem {
+  id          String   @id @default(cuid())
+
+  projectId   String
+
+  type        StaffingType
+
+  // Person details
+  name        String
+  role        String
+
+  // Calculation
+  rate        Decimal  @db.Decimal(10, 2)
+  hours       Decimal? @db.Decimal(10, 2)
+  days        Decimal? @db.Decimal(10, 2)
+
+  total       Decimal  @default(0) @db.Decimal(15, 2)
+
+  // For in-house
+  allocationPercent Decimal? @db.Decimal(5, 2)
+
+  startDate   DateTime?
+  endDate     DateTime?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([projectId])
+  @@index([type])
+}
+
+enum StaffingType {
+  FREELANCE
+  IN_HOUSE
+}
+
+// ============================================
+// CLIENT PORTAL
+// ============================================
+
+model PortalLink {
+  id          String   @id @default(cuid())
+
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  // Access
+  token       String   @unique
+  password    String?
+
+  // Permissions
+  canViewCosts Boolean @default(false)
+  canDownload  Boolean @default(true)
+  canComment   Boolean @default(false)
+
+  // Status
+  isActive    Boolean  @default(true)
+  expiresAt   DateTime?
+  accessCount Int      @default(0)
+  lastAccessedAt DateTime?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([projectId])
+  @@index([token])
+}
+
+// ============================================
+// AUDIT LOG
+// ============================================
+
+model ChangeLog {
+  id          String   @id @default(cuid())
+
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  userId      String
+  user        User     @relation(fields: [userId], references: [id])
+
+  lineItemId  String?
+  lineItem    BudgetLineItem? @relation(fields: [lineItemId], references: [id], onDelete: Cascade)
+
+  // Change details
+  action      ChangeAction
+  field       String?
+  oldValue    String?
+  newValue    String?
+  reason      String?
+
+  createdAt   DateTime @default(now())
+
+  @@index([projectId])
+  @@index([userId])
+  @@index([lineItemId])
+  @@index([createdAt])
+}
+
+enum ChangeAction {
+  CREATE
+  UPDATE
+  DELETE
+  BULK_UPDATE
+}
+
+// ============================================
+// VALIDATION RULES
+// ============================================
+
+model ValidationRule {
+  id          String   @id @default(cuid())
+
+  agencyId    String
+  agency      Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+
+  name        String
+  description String?
+
+  // Rule definition
+  ruleType    ValidationType
+  severity    ValidationSeverity
+
+  // Condition (JSON)
+  condition   Json
+
+  message     String
+
+  isActive    Boolean @default(true)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([agencyId])
+  @@index([ruleType])
+}
+
+enum ValidationType {
+  FORMULA_ERROR
+  MISSING_VALUE
+  ZERO_BUDGET
+  CIRCULAR_DEPENDENCY
+  INVALID_REFERENCE
+  BUDGET_EXCEEDED
+  CUSTOM
+}
+
+enum ValidationSeverity {
+  INFO
+  WARNING
+  ERROR
+  CRITICAL
+}
+
+// ============================================
+// AI FEATURES
+// ============================================
+
+model AIBudgetAnalysis {
+  id          String   @id @default(cuid())
+
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  // Input data
+  inputType   AIInputType
+  inputFiles  String[]
+  inputText   String?  @db.Text
+
+  // AI Analysis
+  analysis    Json
+  confidence  Decimal  @db.Decimal(3, 2)
+
+  // Metadata
+  modelUsed   String   @default("claude-sonnet-4-5-20250929")
+  processingTime Int
+
+  // User feedback
+  wasAccepted Boolean  @default(false)
+  userRating  Int?
+
+  createdAt   DateTime @default(now())
+
+  @@index([projectId])
+  @@index([inputType])
+}
+
+enum AIInputType {
+  IMAGE
+  DOCUMENT
+  EMAIL
+  CHAT
+}
+
+model AILearningData {
+  id          String   @id @default(cuid())
+
+  agencyId    String
+  agency      Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+
+  // Event metadata
+  eventType   String
+  attendees   Int?
+  location    String?
+
+  // Budget data
+  budgetCategory String
+  actualCost  Decimal  @db.Decimal(15, 2)
+  estimatedCost Decimal? @db.Decimal(15, 2)
+  variance    Decimal? @db.Decimal(5, 2)
+
+  notes       String?  @db.Text
+  createdAt   DateTime @default(now())
+
+  @@index([agencyId])
+  @@index([eventType])
+  @@index([budgetCategory])
+}
