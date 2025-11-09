@@ -5,7 +5,10 @@
       "Bash(npm install:*)",
       "Bash(npx prisma init)",
       "Bash(npm run dev:*)",
-      "Bash(git add:*)"
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git push:*)",
+      "Bash(taskkill:*)"
     ],
     "deny": [],
     "ask": []
